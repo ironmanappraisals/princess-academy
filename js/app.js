@@ -225,7 +225,7 @@ window.PA = window.PA || {};
         <td>Level ${lv} of ${g.maxLevel}<div class="muted">${g.levels[lv - 1]}</div>${lv < g.maxLevel ? `<div class="muted">Next: ${g.levels[lv]}</div>` : ''}
           <label class="muted lvl-set">Jump to <select data-g="${g.id}">${opts}</select></label></td>
         <td class="hide-sm">${r.rounds}<div class="muted">+${ramp}% harder${ramp ? ` <a href="#" data-ramp="${g.id}">reset</a>` : ''}</div></td>
-        <td>${avg == null ? '<span class="muted">not played</span>' : `<div class="bar"><i style="width:${avg}%"></i></div><span class="muted">${avg}% first try</span>`}</td></tr>`;
+        <td>${g.free ? `<span class="muted">${r.rounds} picture${r.rounds === 1 ? '' : 's'} finished</span>` : avg == null ? '<span class="muted">not played</span>' : `<div class="bar"><i style="width:${avg}%"></i></div><span class="muted">${avg}% first try</span>`}</td></tr>`;
     });
     const un = PA.sounds.unlocked();
     const chips = PA.sounds.ORDER.map((ch, i) => {

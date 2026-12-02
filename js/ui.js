@@ -134,7 +134,8 @@ window.PA = window.PA || {};
     pattern: { tale: 'Woodland cottage', bg: 'linear-gradient(180deg,#e4f7da 0%,#fff3cb 60%,#ffe3e3 100%)', deco: ['🍎', '🐦', '🍄', '🌳', '🐿️', '🍎'], dress: '#4f7dff', prop: '🍎' },
     shapes: { tale: 'Desert palace', bg: 'linear-gradient(180deg,#ffe8c4 0%,#ffd3de 55%,#d2eaff 100%)', deco: ['🌙', '🐪', '⭐', '🕌', '🐯', '⭐'], dress: '#36c2b4', prop: '🪔' },
     feelings: { tale: 'Sleeping castle', bg: 'linear-gradient(180deg,#ffe2f1 0%,#f4deff 60%,#e0f2ff 100%)', deco: ['🧚', '🌸', '🦋', '💤', '🧚', '🌸'], dress: '#ff8fc8', prop: '🧚' },
-    colours: { tale: 'Under the sea', bg: 'linear-gradient(180deg,#c4f1ff 0%,#8fd6f6 60%,#68bdea 100%)', deco: ['🐚', '🐠', '🐙', '🐬', '🦀', '🐚'], dress: '#36c98f', prop: '🐚' }
+    colours: { tale: 'Under the sea', bg: 'linear-gradient(180deg,#c4f1ff 0%,#8fd6f6 60%,#68bdea 100%)', deco: ['🐚', '🐠', '🐙', '🐬', '🦀', '🐚'], dress: '#36c98f', prop: '🐚' },
+    paint: { tale: 'Artist tower', bg: 'linear-gradient(180deg,#fff3d6 0%,#ffe0ef 55%,#e3f0ff 100%)', deco: ['🎨', '🖌️', '🌈', '✨', '🖍️', '🎨'], dress: '#ff9f43', prop: '🖌️' }
   };
   const DECO_AT = [[3, 14], [94, 12], [6, 52], [95, 50], [22, 90], [80, 92]];
   U.deco = function (theme) {
@@ -158,6 +159,7 @@ window.PA = window.PA || {};
 
   // ---------- the round runner ----------
   U.runGame = function (game) {
+    if (game.open) return game.open(); // free-play games (colouring) run their own screens
     const rec = PA.store.game(game.id);
     const level = Math.min(rec.level, game.maxLevel);
     const screen = U.el('div', 'screen themed');
@@ -362,7 +364,7 @@ window.PA = window.PA || {};
     U.show(screen);
     PA.audio.sfx('fanfare');
     const timeUp = PA.store.timeUp();
-    let msg = res.up ? 'Wow! You unlocked a new level! ' : 'You finished the round! ';
+    let msg = game.rewardSay ? game.rewardSay + ' ' : res.up ? 'Wow! You unlocked a new level! ' : 'You finished the round! ';
     if (bonus) msg += 'And you beat the super challenge! Two stickers for you!'; else msg += 'Here is a sticker for your book.';
     PA.audio.say(msg).then(() => { if (timeUp && PA.ui.current === screen) U.rest(); });
     again.onclick = () => { PA.audio.sfx('tap'); if (PA.store.timeUp()) U.rest(); else U.runGame(game); };

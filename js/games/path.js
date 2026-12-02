@@ -11,7 +11,7 @@
 window.PA = window.PA || {};
 PA.games = PA.games || [];
 (function () {
-  const U = PA.ui;
+  const U = PA.ui, S = PA.store;
   const W = U.NUM_WORDS;
 
   PA.games.push({
@@ -71,11 +71,25 @@ PA.games = PA.games || [];
       Object.keys(squares).forEach(k => { if (k !== '0') squares[k].onclick = () => { if (expect) expect(Number(k)); }; });
 
       const face = (v, showNum) => U.pips(v) + (showNum ? `<div class="num-under">${v}</div>` : '');
-      async function spin() {
+      // She should win about 4 races in 5 (a 5-year-old who keeps losing stops wanting to play). She already wins
+      // 60-65% by going first; in about a third of races (and always after a loss) the unicorn can't land on the
+      // castle before her and never gets more than 2 squares ahead, so it still looks like a close race.
+      // Simulated: 80% wins at every level, and she never loses twice in a row.
+      const race = S.game('path').extra || (S.game('path').extra = {});
+      const herRace = !!race.lostLast || Math.random() < [0.26, 0.28, 0.37, 0.36, 0.38][lvl - 1];
+      function unicornSpin() {
+        const u = U.pick(SPIN);
+        if (!herRace) return u;
+        const limit = Math.min(END - 1, pos.me + 2);
+        if (pos.uni + u <= limit) return u;
+        const ok = SPIN.filter(x => pos.uni + x <= limit);
+        return ok.length ? Math.max.apply(null, ok) : 0;
+      }
+      async function spin(forced) {
         spinner.classList.remove('spin'); void spinner.offsetWidth; spinner.classList.add('spin');
         PA.audio.sfx('sparkle');
         await U.wait(700);
-        const v = U.pick(SPIN);
+        const v = forced || U.pick(SPIN);
         spinner.innerHTML = face(v, lvl < 5);
         U.tag(spinner, W[v]); // "You got three!" lights up the spinner
         return v;
@@ -175,6 +189,7 @@ PA.games = PA.games || [];
           if (pos.me >= END) {
             PA.audio.sfx('fanfare'); api.cheer();
             await api.say('You made it to the castle! Hooray!');
+            race.lostLast = false; PA.store.save();
             break;
           }
           if (STARS.indexOf(pos.me) >= 0) { await starQuestion(); if (!api.alive) return null; }
@@ -184,7 +199,13 @@ PA.games = PA.games || [];
           spinner.onclick = null;
           await api.say('Unicorn\'s turn!');
           if (!api.alive) return null;
-          const u = await spin();
+          const u = unicornSpin();
+          if (!u) {
+            // only in one of "her" races, when the unicorn is right by the castle: it stops for a snack
+            await api.say('The unicorn stopped to eat a flower! Yum!');
+            continue;
+          }
+          await spin(u);
           const uGo = Math.min(u, END - pos.uni);
           await api.say(`Unicorn got ${W[u]}.`);
           for (let k = 0; k < uGo && api.alive; k++) {
@@ -196,6 +217,7 @@ PA.games = PA.games || [];
           if (pos.uni >= END) {
             api.cheer();
             await api.say('Unicorn reached the castle first! What a good race. You counted so well!');
+            race.lostLast = true; PA.store.save();
             break;
           }
         }
