@@ -4124,19 +4124,79 @@ PA.games = PA.games || [];
   const SIZES = [10, 24, 48];
 
   // ---------- saved pictures (one per sheet, as a picture file on the device) ----------
-  const SAVE = id => 'pa-colour:' + id;
-  const loadSaved = id => { try { return localStorage.getItem(SAVE(id)); } catch (e) { return null; } };
+  // Pictures live in IndexedDB. They used to be in localStorage, which Safari caps at about 5 MB for the whole site:
+  // a book of busy pictures filled it, and then new pictures (and her game progress) silently stopped saving.
+  // localStorage is now only the fallback for when the database can't be used.
+  const LS = 'pa-colour:';
+  const Pics = (function () {
+    const cache = new Map(); // id -> picture, so the picker can draw straight away
+    let db = null;
+    const openDb = () => new Promise(res => {
+      let over = false;
+      const fin = d => { if (over) { if (d) d.close(); return; } over = true; res(d); };
+      setTimeout(() => fin(null), 4000); // some Safari versions never answer
+      try {
+        const q = indexedDB.open('princess-academy-pictures', 1);
+        q.onupgradeneeded = () => q.result.createObjectStore('pics');
+        q.onsuccess = () => fin(q.result);
+        q.onerror = () => fin(null);
+      } catch (e) { fin(null); }
+    });
+    // resolves true only once the pictures are really on the disk
+    const write = list => new Promise(res => {
+      if (!db) return res(false);
+      try {
+        const t = db.transaction('pics', 'readwrite');
+        t.oncomplete = () => res(true);
+        t.onerror = t.onabort = () => res(false);
+        list.forEach(([id, pic]) => t.objectStore('pics').put(pic, id));
+      } catch (e) { res(false); }
+    });
+    const readAll = () => new Promise(res => {
+      if (!db) return res();
+      try {
+        const t = db.transaction('pics', 'readonly'), q = t.objectStore('pics').openCursor();
+        q.onsuccess = () => { const k = q.result; if (k) { cache.set(k.key, k.value); k.continue(); } };
+        t.oncomplete = t.onerror = t.onabort = () => res();
+      } catch (e) { res(); }
+    });
+    const drop = id => { try { localStorage.removeItem(LS + id); } catch (e) { } };
+    const ready = (async () => {
+      db = await openDb();
+      await readAll();
+      // move pictures out of localStorage; the old copy goes only after the new one is safely written
+      const old = [];
+      SHEETS.forEach(sh => { try { const p = localStorage.getItem(LS + sh.id); if (p) { old.push([sh.id, p]); cache.set(sh.id, p); } } catch (e) { } });
+      if (old.length && await write(old)) { old.forEach(([id]) => drop(id)); S.save(); }
+    })();
+    return {
+      ready,
+      get: id => cache.get(id) || null,
+      async put(id, pic) {
+        cache.set(id, pic);
+        await ready;
+        let ok = await write([[id, pic]]);
+        if (!ok) { db = await openDb(); ok = await write([[id, pic]]); } // Safari can drop the connection in the background
+        if (ok) { drop(id); return true; }
+        try { localStorage.setItem(LS + id, pic); return true; } catch (e) { return false; }
+      }
+    };
+  })();
   const thumbSvg = sh => `<svg viewBox="0 0 800 600" aria-hidden="true"><g fill="none" stroke="${LINE}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">${sh.d.map(p => `<path d="${p}"/>`).join('')}</g></svg>`;
 
   // ---------- picture picker ----------
   const game = {
     id: 'paint', name: 'Colouring', icon: '🎨', color: '#fff0d6', maxLevel: 1, free: true,
-    rewardSay: 'What a beautiful picture! I saved it for you.',
+    rewardSay: '', // set when a picture is finished
     skill: 'Creativity, colour names and fine-motor control',
     research: 'Open-ended art builds fine-motor control, planning and creativity, and each colour is named as she picks it, which builds vocabulary. "Magic edges" keep paint inside the shape she starts in, so small hands get a tidy result; turn it off with the 🪄 button for free painting. Pictures save on the device.',
     levels: ['Free colouring'],
     tryAtHome: ['Ask her to tell you a story about her picture.', 'Colour a picture together: you choose a colour, then she chooses one.', 'Mix real paints and see if she can make the colours on the screen.'],
-    open() { if (S.timeUp()) return U.rest(); picker(true); }
+    open() {
+      if (S.timeUp()) return U.rest();
+      const from = U.current;
+      Pics.ready.then(() => { if (U.current === from) picker(true); });
+    }
   };
   function picker(greet) {
     const s = U.el('div', 'screen paint-pick');
@@ -4148,7 +4208,7 @@ PA.games = PA.games || [];
     const grid = U.el('div', 'sheet-grid');
     SHEETS.forEach(sh => {
       const b = U.el('button', 'card sheet-card');
-      const saved = loadSaved(sh.id);
+      const saved = Pics.get(sh.id);
       b.innerHTML = (saved ? `<img src="${saved}" alt="">` : '') + thumbSvg(sh);
       b.setAttribute('aria-label', sh.name);
       U.tag(b, sh.say.replace(/^(the|a) /, ''));
@@ -4251,7 +4311,20 @@ PA.games = PA.games || [];
 
     U.show(s);
     layout();
-    s.onLeave = () => { save(true); if (ro) ro.disconnect(); else window.removeEventListener('resize', layout); S.tickPlay(Date.now() - started); };
+    const flush = () => { save(true); }; // leaving the app: save straight away
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', flush);
+    const leave = () => {
+      stroke = null; clearInterval(sprayT); clearTimeout(saveT);
+      document.removeEventListener('visibilitychange', flush);
+      window.removeEventListener('pagehide', flush);
+      if (ro) ro.disconnect(); else window.removeEventListener('resize', layout);
+      // hand the memory back now: an old iPad runs out of canvas space after a few pictures otherwise
+      [pc, lc, tmp].concat(undos, Array.from(masks.values())).forEach(x => { x.width = x.height = 0; });
+      undos.length = 0; masks.clear();
+      S.tickPlay(Date.now() - started);
+    };
+    s.onLeave = () => { save(true); leave(); };
 
     // --- line art and its regions ---
     lctx.setTransform(K, 0, 0, K, 0, 0);
@@ -4311,13 +4384,14 @@ PA.games = PA.games || [];
       const c = document.createElement('canvas'); c.width = W; c.height = H;
       c.getContext('2d').putImageData(new ImageData(px, W, H), 0, 0);
       masks.set(L, c);
-      if (masks.size > 5) masks.delete(masks.keys().next().value);
+      if (masks.size > 5) { const k = masks.keys().next().value; masks.get(k).width = 0; masks.delete(k); }
       return c;
     };
 
     // --- earlier colouring of this picture ---
-    const saved = loadSaved(sheet.id);
-    if (saved) { const img = new Image(); img.onload = () => pctx.drawImage(img, 0, 0, W, H); img.src = saved; }
+    const saved = Pics.get(sheet.id);
+    let loaded = !saved; // no painting until the earlier picture is back on the page
+    if (saved) { const img = new Image(); img.onload = () => { pctx.drawImage(img, 0, 0, W, H); loaded = true; }; img.onerror = () => { loaded = true; }; img.src = saved; }
 
     // --- undo ---
     const undos = [];
@@ -4331,7 +4405,7 @@ PA.games = PA.games || [];
       A.sfx('tap');
       const c = undos.pop();
       if (!c) return A.say('Nothing to undo!');
-      pctx.clearRect(0, 0, W, H); pctx.drawImage(c, 0, 0); dirty();
+      pctx.clearRect(0, 0, W, H); pctx.drawImage(c, 0, 0); c.width = 0; dirty();
     };
     let clearArmed = 0;
     clearB.onclick = () => {
@@ -4342,19 +4416,28 @@ PA.games = PA.games || [];
     };
 
     // --- saving ---
-    let saveT = null, painted = 0;
+    let saveT = null, painted = 0, unsaved = false, lastSave = Promise.resolve(true);
+    const saveNow = () => {
+      if (!unsaved) return;
+      let pic = '';
+      try {
+        const c = document.createElement('canvas'); c.width = 800; c.height = 600;
+        const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, 800, 600); cx.drawImage(pc, 0, 0, 800, 600);
+        pic = c.toDataURL('image/jpeg', 0.8);
+        c.width = 0;
+      } catch (e) { }
+      // out of canvas memory gives an empty picture: never let that replace a good one
+      if (pic.length < 1000) { lastSave = Promise.resolve(false); return; }
+      unsaved = false;
+      lastSave = Pics.put(sheet.id, pic).then(ok => { if (!ok) unsaved = true; return ok; });
+    };
+    // the result says whether the picture is really on the device
     const save = now => {
       clearTimeout(saveT);
-      const go = () => {
-        try {
-          const c = document.createElement('canvas'); c.width = 800; c.height = 600;
-          const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, 800, 600); cx.drawImage(pc, 0, 0, 800, 600);
-          localStorage.setItem(SAVE(sheet.id), c.toDataURL('image/jpeg', 0.8));
-        } catch (e) { }
-      };
-      if (now) { if (painted) go(); } else saveT = setTimeout(go, 1500);
+      if (now) saveNow(); else saveT = setTimeout(saveNow, 1500);
+      return lastSave;
     };
-    const dirty = () => { painted++; save(false); if (painted === 6) U.go(done, true); };
+    const dirty = () => { painted++; unsaved = true; save(false); if (painted === 6) U.go(done, true); };
 
     // --- painting ---
     const pt = e => { const r = paper.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
@@ -4431,10 +4514,10 @@ PA.games = PA.games || [];
       pctx.drawImage(tmp, 0, 0);
       A.sfx('sparkle'); dirty();
     }
-    let sprayT = null;
+    let sprayT = null, finishing = false;
     paper.addEventListener('pointerdown', e => {
       e.preventDefault();
-      if (stroke) return;
+      if (stroke || !loaded || finishing) return;
       try { paper.setPointerCapture(e.pointerId); } catch (er) { }
       const p = pt(e);
       if (tool === 'fill') return fillAt(p);
@@ -4487,13 +4570,16 @@ PA.games = PA.games || [];
       ov.addEventListener('pointerdown', e => { if (e.target === ov) ov.remove(); });
     }
 
-    back.onclick = () => { A.sfx('tap'); picker(false); };
-    done.onclick = () => {
+    back.onclick = () => { A.sfx('tap'); save(true); picker(false); };
+    done.onclick = async () => {
+      if (finishing) return;
       A.sfx('tap');
-      save(true);
       if (!painted && !saved) return A.say('Colour your picture first, then tap done!');
-      s.onLeave = null; if (ro) ro.disconnect();
-      S.tickPlay(Date.now() - started);
+      finishing = true;
+      const ok = await save(true);
+      if (U.current !== s) return; // she went somewhere else while it was saving
+      game.rewardSay = ok ? 'What a beautiful picture! I saved it for you.' : 'What a beautiful picture! I could not save this one, so show it to a grown-up!';
+      s.onLeave = null; leave();
       const g = S.game('paint'); g.rounds++; S.save();
       U.reward(game, { up: false, down: false, level: 1 }, false);
     };
